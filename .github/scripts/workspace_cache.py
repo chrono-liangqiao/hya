@@ -10,6 +10,8 @@ import time
 
 
 INDEX = ".hya-mtime.json"
+# proto/hya/codegen.rs emits rerun-if-changed for these directories.
+SCHEMA_DIRS = ("proto/hya/v2", "proto/hya/relay/v1")
 
 
 def tracked_files():
@@ -23,6 +25,15 @@ def tracked_files():
         path = Path(os.fsdecode(raw))
         if mode.startswith(b"100") and mode.endswith(b" 0") and not path.is_symlink():
             yield os.fsdecode(entry), path
+
+
+def schema_directories():
+    # A fresh checkout also changes directory mtimes. Match the whole Git tree
+    # so additions, renames and deletions keep their fresh directory timestamp.
+    records = subprocess.check_output(["git", "ls-tree", "-z", "HEAD", "--", *SCHEMA_DIRS])
+    for entry in records.split(b"\0"):
+        if entry.startswith(b"040000 tree "):
+            yield os.fsdecode(entry), Path(os.fsdecode(entry.split(b"\t", 1)[1]))
 
 
 def prepare(target, cache):
@@ -50,14 +61,16 @@ def prepare(target, cache):
 
     now = time.time_ns()
     stamps = {}
-    restored = 0
-    for key, path in tracked_files():
-        stamp = old.get(key) if reuse else None
-        if isinstance(stamp, int) and 0 < stamp <= now:
-            os.utime(path, ns=(path.stat().st_atime_ns, stamp))
-            restored += 1
-        stamps[key] = path.stat().st_mtime_ns
-    print(f"Restored source timestamps: {restored}/{len(stamps)}")
+    for label, entries in (("source", tracked_files()), ("schema directory", schema_directories())):
+        restored = total = 0
+        for key, path in entries:
+            total += 1
+            stamp = old.get(key) if reuse else None
+            if isinstance(stamp, int) and 0 < stamp <= now:
+                os.utime(path, ns=(path.stat().st_atime_ns, stamp))
+                restored += 1
+            stamps[key] = path.stat().st_mtime_ns
+        print(f"Restored {label} timestamps: {restored}/{total}")
     if main:
         # Cargo only creates CACHEDIR.TAG when it creates target itself.
         (cache.parent / INDEX).write_text(json.dumps(stamps, sort_keys=True))

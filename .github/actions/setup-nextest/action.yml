@@ -17,6 +17,3 @@ runs:
       uses: taiki-e/install-action@893d6ee8d714b6c7dfe2bcd94e5759e9a7958a7e # v2.90.10
       with:
         tool: nextest
-    - name: Trace Cargo fingerprint decisions for this diagnostic run
-      shell: bash
-      run: echo 'CARGO_LOG=cargo::compiler::fingerprint=info,cargo::core::compiler::fingerprint=info' >> "$GITHUB_ENV"
