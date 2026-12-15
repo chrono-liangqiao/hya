@@ -7,3 +7,6 @@ pub mod provider;
 pub mod tool;
 
 pub(crate) use hya_version as version;
+
+/// Local CI invalidation probe.
+pub const CI_CACHE_PROBE: &str = "hya-tools";
