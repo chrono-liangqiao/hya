@@ -19,6 +19,17 @@ for crate in backend engine api; do
   printf '[package]\nname="hya-%s"\nversion="0.1.0"\nedition="2021"\n' "$crate" > "$crate/Cargo.toml"
   echo 'pub fn value() -> u8 { 1 }' > "$crate/src/lib.rs"
 done
+mkdir -p proto/hya/{v2,relay/v1}
+touch proto/hya/v2/{one,two}.proto proto/hya/relay/v1/relay.proto
+cat > engine/build.rs <<'EOF'
+fn main() {
+    println!("cargo:rerun-if-changed=../proto/hya/v2");
+    println!("cargo:rerun-if-changed=../proto/hya/relay/v1");
+    let count = std::fs::read_dir("../proto/hya/v2").unwrap().count();
+    println!("cargo:rustc-env=SCHEMA_COUNT={count}");
+}
+EOF
+echo 'pub fn value() -> u8 { env!("SCHEMA_COUNT").parse().unwrap() }' > engine/src/lib.rs
 cat >> backend/Cargo.toml <<'EOF'
 [[bin]]
 name="hya"
@@ -40,7 +51,7 @@ build() {
 python3 "$script" prepare
 build
 python3 "$script" snapshot
-test "$(target/debug/hya)" = 2
+test "$(target/debug/hya)" = 3
 cache="$RUNNER_TEMP/hya-workspace"
 test -f "$cache/debug/libhya_engine.rlib"
 test ! -e "$cache/debug/hya"
@@ -57,11 +68,25 @@ echo 'pub fn value() -> u8 { 2 }' > api/src/lib.rs
 git add api/src/lib.rs
 git commit -qm 'test: change API only'
 git ls-files -z | xargs -0 touch
+touch proto/hya/{v2,relay/v1}
 export MATCHED_KEY=local-main
 python3 "$script" prepare
 build 2>&1 | tee "$lab/pr.log"
 grep -q 'Compiling hya-api' "$lab/pr.log"
 grep -q 'Compiling hya-backend' "$lab/pr.log"
 if grep -q 'Compiling hya-engine' "$lab/pr.log"; then exit 1; fi
+test "$(target/debug/hya)" = 4
+
+# No surviving file changes on deletion. The directory must invalidate the build.
+mv target "$lab/first-pr"
+tar -I zstd -C "$RUNNER_TEMP" -xf "$lab/cache.tar.zst"
+git rm -q proto/hya/v2/two.proto
+git commit -qm 'test: delete one schema'
+git ls-files -z | xargs -0 touch
+touch proto/hya/{v2,relay/v1}
+python3 "$script" prepare | tee "$lab/deletion.log"
+grep -q 'Restored schema directory timestamps: 1/2' "$lab/deletion.log"
+build 2>&1 | tee "$lab/updated.log"
+grep -q 'Compiling hya-engine' "$lab/updated.log"
 test "$(target/debug/hya)" = 3
-echo 'PASS: main binary preserved, PR miss supported, engine reused, api and backend rebuilt'
+echo 'PASS: unchanged schema directories reused, deletion detected, backend rebuilt'
