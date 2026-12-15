@@ -25,3 +25,6 @@ pub mod generated {
     }
 }
 pub use generated::hya::v2;
+
+/// Local CI invalidation probe.
+pub const CI_CACHE_PROBE: &str = "hya-api";
