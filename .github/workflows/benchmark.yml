@@ -25,7 +25,7 @@ jobs:
       fail-fast: false
       matrix:
         trial: [1, 2, 3]
-        crate: [hya-builtins, hya-api]
+        crate: [hya-backend]
         mode: [dependency, workspace]
     runs-on: ubuntu-latest
     timeout-minutes: 45
