@@ -147,11 +147,25 @@ def snapshot(target, cache):
         raise RuntimeError("backend still present in workspace snapshot")
     if not (cache / "CACHEDIR.TAG").is_file() or not (target / "debug/hya").is_file():
         raise RuntimeError("missing cache tag or live backend")
-    # Conservative pre-compression cap on the component this pilot adds.
+    # Bound input to the preflight, then budget for the compressed archive
+    # that actually consumes cache storage. Stream the preflight: no second
+    # archive on disk. The save action reports the actual uploaded bytes.
     size = int(subprocess.check_output(["du", "-sb", cache]).split()[0])
     print(f"Workspace snapshot size before compression: {size} bytes")
-    if size > 2 * 1024**3:
-        raise RuntimeError("workspace snapshot exceeds the 2 GiB pilot cap")
+    if size > 4 * 1024**3:
+        raise RuntimeError("workspace snapshot exceeds the 4 GiB raw pilot cap")
+    archive = [
+        "tar", "--format=posix", "-I", "zstd -T0", "-cf", "-",
+        "-C", cache.parent, cache.name,
+    ]
+    with subprocess.Popen(archive, stdout=subprocess.PIPE) as process:
+        assert process.stdout is not None
+        compressed = sum(len(chunk) for chunk in iter(lambda: process.stdout.read(1024**2), b""))
+        if process.wait():
+            raise RuntimeError("workspace snapshot compression preflight failed")
+    print(f"Workspace snapshot compressed preflight: {compressed} bytes")
+    if compressed > 768 * 1024**2:
+        raise RuntimeError("workspace snapshot exceeds the 768 MiB compressed pilot cap")
 
 
 if __name__ == "__main__":
