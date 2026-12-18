@@ -1,7 +1,7 @@
 name: ci
 on:
   push:
-    branches: [main]
+    branches: [main, test/541-cache-base]
   pull_request:
     # `labeled`/`unlabeled` re-run the gate when the maintainer adds `release`.
     types: [opened, synchronize, reopened, labeled, unlabeled]
@@ -98,7 +98,7 @@ jobs:
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           PUSH_BEFORE_SHA: ${{ github.event.before }}
           DISPATCH_SCOPE: ${{ inputs.scope || 'all' }}
-        run: python3 .github/scripts/ci_changes.py
+        run: python3 .github/scripts/ci_changes.py ${{ (github.repository == 'chrono-liangqiao/hya' && github.ref == 'refs/heads/test/541-cache-base' && github.event_name == 'push') && '--event workflow_dispatch --dispatch-scope rust' || '' }}
 
   # Cross-target type and lint check for macOS (`aarch64-apple-darwin`) running
   # in parallel beside `build-bin` so platform-specific `libc`/`cfg` divergences
@@ -232,7 +232,7 @@ jobs:
         env:
           MATCHED_KEY: ${{ steps.workspace-cache.outputs.cache-matched-key }}
           WORKSPACE_CACHE_COMPAT: ${{ steps.workspace-key.outputs.compat }}
-          WORKSPACE_CACHE_PUBLISH: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && steps.workspace-cache.outputs.cache-hit != 'true' }}
+          WORKSPACE_CACHE_PUBLISH: ${{ (github.repository == 'chrono-liangqiao/hya' && github.ref == 'refs/heads/test/541-cache-base' && github.event_name == 'push') && steps.workspace-cache.outputs.cache-hit != 'true' }}
         run: python3 .github/scripts/workspace_cache.py prepare
       # A missing or incompatible workspace snapshot keeps the original
       # compiled-dependency restore/save path on both main and PRs.
@@ -241,6 +241,7 @@ jobs:
         with:
           cache-on-failure: true
           cache-workspace-crates: false
+          save-if: ${{ github.repository == 'chrono-liangqiao/hya' && github.ref == 'refs/heads/test/541-cache-base' && github.event_name == 'push' }}
           cache-targets: ${{ steps.workspace.outputs.registry_only != 'true' }}
           prefix-key: ${{ steps.workspace.outputs.registry_only == 'true' && 'hya-registry-v1' || 'v0-rust' }}
       - name: fmt

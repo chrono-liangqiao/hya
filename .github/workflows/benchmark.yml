@@ -1,0 +1,125 @@
+name: Fork workspace cache benchmark
+on:
+  pull_request:
+    branches: [test/541-cache-base]
+    types: [opened, synchronize, reopened]
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  # Rust >= 1.90 defaults to bundled rust-lld on x86_64-unknown-linux-gnu
+  # (workspace MSRV is 1.91), so leaving the default linker enables fast LLD
+  # linking without installing a system linker package.
+  RUSTFLAGS: "-D warnings"
+  # Keep incremental off on ephemeral GitHub-hosted caches.
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+
+
+jobs:
+  build-bin:
+    if: github.repository == 'chrono-liangqiao/hya' && github.head_ref == 'test/541-cache-probe' && github.event.pull_request.head.repo.full_name == github.repository
+    strategy:
+      fail-fast: false
+      matrix:
+        trial: [1, 2, 3]
+        crate: [hya-builtins, hya-api]
+        mode: [dependency, workspace]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+      - name: Apply the same tracked edit in both modes
+        run: |
+          file="crates/${{ matrix.crate }}/src/lib.rs"
+          printf '\n// Fork benchmark input.\n' >> "$file"
+          git add "$file"
+          git -c user.name=Fixture -c user.email=fixture@example.invalid commit -m 'test: vary one crate'
+      - name: free runner disk
+        run: sudo sh -c 'nohup rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup >/dev/null 2>&1 &'
+      # Check formatting and lint workspace crates in the single build pass.
+      - uses: ./.github/actions/setup-rust
+        with:
+          components: rustfmt,clippy
+      - name: configure single-pass clippy workspace wrapper
+        run: |
+          echo "HYA_CLIPPY_DRIVER=$(rustup which clippy-driver)" >> "$GITHUB_ENV"
+          echo "RUSTC_WORKSPACE_WRAPPER=${GITHUB_WORKSPACE}/.github/scripts/clippy-workspace-wrapper.sh" >> "$GITHUB_ENV"
+      # `hya-app`, `hya-e2e`, and co-located `tui` run Bun sidecars/TUI specs.
+      - uses: ./.github/actions/setup-bun
+      - uses: ./.github/actions/setup-nextest
+      - name: Identify workspace cache slot and compatibility
+        id: workspace-key
+        if: matrix.mode == 'workspace'
+        shell: bash
+        run: |
+          set -euo pipefail
+          fingerprint=$({
+            rustc -vV
+            cargo -V
+            cargo clippy -V
+            printf '%s\n' "$ImageOS" "$ImageVersion" "$GITHUB_WORKSPACE" "$RUSTFLAGS" "$CARGO_INCREMENTAL" \
+              "$CARGO_PROFILE_DEV_DEBUG" "$CARGO_PROFILE_TEST_DEBUG"
+            sha256sum rust-toolchain.toml .cargo/config.toml \
+              .github/scripts/clippy-workspace-wrapper.sh .github/scripts/workspace_cache.py
+          } | sha256sum | cut -d' ' -f1)
+          echo "compat=$fingerprint" >> "$GITHUB_OUTPUT"
+          # Rebuild from the dependency cache each ISO week to shed stale
+          # artifacts accumulated by Cargo and refresh the cold-PR fallback.
+          read -r week day <<< "$(date -u '+%G-W%V %F')"
+          echo "prefix=hya-workspace-daily-v2-$RUNNER_OS-$RUNNER_ARCH-$week-" >> "$GITHUB_OUTPUT"
+          echo "slot=$day" >> "$GITHUB_OUTPUT"
+      - name: Restore workspace snapshot
+        if: steps.workspace-key.outcome == 'success'
+        id: workspace-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/hya-workspace
+          key: ${{ steps.workspace-key.outputs.prefix }}${{ steps.workspace-key.outputs.slot }}
+          restore-keys: ${{ steps.workspace-key.outputs.prefix }}
+      - name: Prepare workspace timestamps
+        if: steps.workspace-key.outcome == 'success'
+        id: workspace
+        env:
+          MATCHED_KEY: ${{ steps.workspace-cache.outputs.cache-matched-key }}
+          WORKSPACE_CACHE_COMPAT: ${{ steps.workspace-key.outputs.compat }}
+          WORKSPACE_CACHE_PUBLISH: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && steps.workspace-cache.outputs.cache-hit != 'true' }}
+        run: python3 .github/scripts/workspace_cache.py prepare
+      # A missing or incompatible workspace snapshot keeps the original
+      # compiled-dependency restore/save path on both main and PRs.
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          cache-on-failure: true
+          cache-workspace-crates: false
+          save-if: false
+          cache-targets: ${{ steps.workspace.outputs.registry_only != 'true' }}
+          prefix-key: ${{ steps.workspace.outputs.registry_only == 'true' && 'hya-registry-v1' || 'v0-rust' }}
+      - name: fmt
+        run: cargo fmt --all --check
+      - name: build and lint workspace binaries, fixtures, and test targets
+        id: build-workspace
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --locked --workspace --bins --lib \
+            --example conformance_v3 \
+            --example test_v3_host_peer \
+            --example test_v3_provider_peer \
+            --example native_v3 \
+            --features xtask/codegen
+          cargo test --locked --no-run -p hya-backend --lib
+          cargo test --locked --no-run --workspace --features xtask/codegen
+          test -x "${CARGO_TARGET_DIR}/debug/hya"
+          test -x "${CARGO_TARGET_DIR}/debug/xtask"
+          test -x "${CARGO_TARGET_DIR}/debug/hya-abi-v3-conformance"
+          test -f "${CARGO_TARGET_DIR}/debug/examples/libnative_v3.so"
+      - name: Check that a workspace hit was usable
+        if: matrix.mode == 'workspace'
+        run: test "${{ steps.workspace.outputs.registry_only }}" = true
