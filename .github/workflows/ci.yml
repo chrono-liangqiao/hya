@@ -28,7 +28,7 @@ permissions:
 # main are never cancelled, so every main commit keeps its own result.
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && github.ref != 'refs/heads/dot/ci-cache-541-pilot' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -199,7 +199,7 @@ jobs:
       # dispatches may publish. Keep at most one new snapshot per UTC day.
       - name: Identify workspace cache slot and compatibility
         id: workspace-key
-        if: needs.changes.outputs.rust == 'true' && (vars.HYA_WORKSPACE_CACHE_PILOT == 'true' || (github.repository == 'chrono-liangqiao/hya' && github.ref == 'refs/heads/dot/ci-cache-541-pilot' && github.event_name == 'push'))
+        if: needs.changes.outputs.rust == 'true' && (vars.HYA_WORKSPACE_CACHE_PILOT == 'true' || (github.repository == 'chrono-liangqiao/hya' && github.base_ref == 'dot/ci-cache-541-pilot' && github.head_ref == 'dot/ci-cache-541-pr-test' && github.event_name == 'pull_request') || (github.repository == 'chrono-liangqiao/hya' && github.ref == 'refs/heads/dot/ci-cache-541-pilot' && github.event_name == 'push'))
         shell: bash
         run: |
           set -euo pipefail
@@ -215,7 +215,7 @@ jobs:
           } | sha256sum | cut -d' ' -f1)
           echo "compat=$fingerprint" >> "$GITHUB_OUTPUT"
           echo "prefix=hya-workspace-daily-v2-$RUNNER_OS-$RUNNER_ARCH-" >> "$GITHUB_OUTPUT"
-          if [[ "$GITHUB_REPOSITORY" == chrono-liangqiao/hya && "$GITHUB_REF" == refs/heads/dot/ci-cache-541-pilot ]]; then
+          if [[ "$GITHUB_REPOSITORY" == chrono-liangqiao/hya && ( "$GITHUB_REF" == refs/heads/dot/ci-cache-541-pilot || "${GITHUB_BASE_REF:-}" == dot/ci-cache-541-pilot ) ]]; then
             echo "slot=pilot-$(cat .github/scripts/workspace-cache-pilot-slot)" >> "$GITHUB_OUTPUT"
           else
             echo "slot=$(date -u +%F)" >> "$GITHUB_OUTPUT"
